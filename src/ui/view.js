@@ -21,12 +21,12 @@ const DELAY_CLICK = 120;
 const DELAY_TYPING = 600;
 
 const applyBtn = (/** @type {string} */ code, delay = DELAY_CLICK) =>
-  queue.schedule('btn:' + code, () => M.buttonCommands(code, S.cfg.btns[code], S.soportaTapHold), delay);
+  queue.schedule('btn:' + code, () => M.buttonCommands(code, S.cfg.btns[code], S.caps), delay);
 const applyArrows = (delay = DELAY_CLICK) => queue.schedule('arrows', () => M.arrowCommands(S.cfg.arrows), delay);
 
 // ── Helpers de producto y estado ─────────────────────────────────────────────
 
-const ctx = () => ({ target: S.target, th: S.soportaTapHold });
+const ctx = () => ({ target: S.target, caps: S.caps });
 const arrowSet = () => M.arrowSetOf(S.prod);
 const meta = (/** @type {string} */ code) => M.allButtons(S.prod).find((/** @type {any} */ b) => b.code === code);
 const arrowsAreButtons = () => !!arrowSet() && S.cfg.arrows.fmode === 0;
@@ -105,7 +105,7 @@ export function renderSide(animateArrows = false) {
     </button>`;
   const sq = (/** @type {any} */ b) =>
     `<button type="button" class="side-item sq arrow${animateArrows ? ' enter' : ''}" data-act="select" data-code="${b.code}" aria-current="${S.selected === b.code}" aria-label="${esc(b.label)}" title="${esc(b.label)}">${esc(lastWord(b.label))}</button>`;
-  let h = `<div class="devcard"><img src="${esc(DEV_IMAGES[/** @type {keyof typeof DEV_IMAGES} */ (p.id)] || '')}" alt=""><div><div class="dn">${esc(p.name)}</div><div class="dm">${esc(connText())}${S.fw ? ' · ' + esc(S.fw) : ''}</div></div></div>`;
+  let h = `<div class="devcard"><img src="${esc(DEV_IMAGES[/** @type {keyof typeof DEV_IMAGES} */ (p.id)] || '')}" alt=""><div><div class="dn">${esc(p.name)}</div><div class="dm">${esc(connText())}${S.fw ? ' · ' + esc(S.fw) : ''}</div>${capsLine()}</div></div>`;
   h += `<div class="side-group">${p.mainBtns.length > 1 || set ? 'Botones' : 'Botón'}</div>` + p.mainBtns.map(item).join('');
   if (set && arrowsAreButtons()) {
     h += `<div class="side-group arrow">${esc(set.group)}</div><div class="arrow-grid">${set.buttons.map(sq).join('')}</div>`;
@@ -114,6 +114,13 @@ export function renderSide(animateArrows = false) {
 }
 
 export const connText = () => (S.connType === 'ble' ? 'Bluetooth' : 'USB');
+
+/** Qué habilita el firmware conectado (útil para soporte). En legacy no se muestra nada. */
+function capsLine() {
+  if (!S.caps.tapHold) return '';
+  const t = S.caps.tipoLargaPropio ? 'Corta y larga, con tipo propio' : 'Corta y larga';
+  return `<div class="dm caps" data-tip-key="fw_caps">${esc(t)}</div>`;
+}
 
 // ── Detalle del botón ────────────────────────────────────────────────────────
 
@@ -147,10 +154,15 @@ const debounceInput = (/** @type {string} */ unit) =>
   `<input type="number" data-f="debounce" min="0" max="5000" step="50" aria-label="Milisegundos de filtro de rebote"><span class="unit">${unit}</span>`;
 
 /** Misma estructura para toda acción (única, corta o larga): qué tecla / qué hace el mouse. */
-const actionFields = (/** @type {string} */ p) =>
-  R('K', step('Va a escribir la tecla', keyBox(p))) +
-  R('K', step('Junto con', `<div class="seg" data-tip-key="mods">${modChips(p)}</div>`)) +
-  R('M', step('Va a hacer', mouseSel(p === 'long.' ? M.MOUSE_LONG : M.MOUSE_SHORT, p + 'mouse')));
+const actionFields = (/** @type {string} */ p) => {
+  // La corta se muestra según el tipo del botón; la larga, según el suyo (ver syncDetail).
+  const [k, m] = p === 'long.' ? ['LK', 'LM'] : ['K', 'M'];
+  return (
+    R(k, step('Va a escribir la tecla', keyBox(p))) +
+    R(k, step('Junto con', `<div class="seg" data-tip-key="mods">${modChips(p)}</div>`)) +
+    R(m, step('Va a hacer', mouseSel(p === 'long.' ? M.MOUSE_LONG : M.MOUSE_SHORT, p + 'mouse')))
+  );
+};
 
 export function renderDetail() {
   const code = S.selected;
@@ -195,6 +207,8 @@ export function renderDetail() {
         <div class="acard">
           <div class="acard-head"><span class="t">Pulsación larga</span><span class="s"><span class="sub">si lo mantengo más de</span>
             <input type="number" data-f="umbral" min="${Protocol.TH_MIN_MS}" max="${Protocol.TH_MAX_MS}" step="50" placeholder="${Protocol.TH_DEFAULT_MS}" data-tip-key="umbral" aria-label="Milisegundos para pulsación larga"><span class="sub">ms</span></span></div>
+          ${R('tipoL', `<div class="step stack"><div class="lead">Esta pulsación va a funcionar como</div><div class="fields"><div class="seg" role="radiogroup" data-tip-key="tipo_larga">${seg([['K', 'Teclado'], ['M', 'Mouse']], 'long.tipo', b.long.tipo)}</div></div></div>`)}
+          ${R('tipoSame', '<div class="same-type" data-tip-key="tipo_larga_igual">La pulsación larga usa el mismo tipo que la corta (teclado o mouse).</div>')}
           ${actionFields('long.')}
         </div>
         <div class="acard wide" data-tip-key="debounce">${step('Ignorar rebotes durante', debounceInput('ms · vale para las dos pulsaciones'))}</div>
@@ -209,7 +223,8 @@ function syncDetail(first = false) {
   const code = S.selected;
   const b = S.cfg.btns[code];
   if (!b) return;
-  const dual = M.isDual(b, S.soportaTapHold);
+  const dual = M.isDual(b, S.caps);
+  const lt = M.longTipo(b, S.caps);
   // En la acción corta de "corta y larga" no existe "mantener clic": el clic corto es instantáneo.
   let changed = false;
   if (dual && b.mouse === '1M') {
@@ -219,6 +234,10 @@ function syncDetail(first = false) {
   const vis = /** @type {Record<string, boolean>} */ ({ always: true, K: b.tipo === 'K', M: b.tipo === 'M' });
   vis.single = b.tipo !== 'X' && !dual;
   vis.dual = b.tipo !== 'X' && dual;
+  vis.LK = dual && lt === 'K';
+  vis.LM = dual && lt === 'M';
+  vis.tipoL = dual && S.caps.tipoLargaPropio;
+  vis.tipoSame = dual && !S.caps.tipoLargaPropio;
   $$('#detail .reveal').forEach((r) => {
     const on = !!vis[r.dataset.r];
     if (first) r.style.transition = 'none';
@@ -231,7 +250,7 @@ function syncDetail(first = false) {
   });
   // El interruptor de pulsación solo existe con firmware compatible y botón activo.
   const pw = $('#pulseWrap');
-  pw.hidden = !(S.soportaTapHold && b.tipo !== 'X');
+  pw.hidden = !(S.caps.tapHold && b.tipo !== 'X');
   $$('[data-act="pulse"]', pw).forEach((c) => c.setAttribute('aria-checked', String((c.dataset.v === 'dual') === dual)));
   $$('#detail select[data-f="mouse"] option[value="1M"]').forEach((o) => {
     o.disabled = dual;
@@ -263,11 +282,15 @@ function setPulse(/** @type {string} */ v) {
   if (v === 'dual') {
     b.modo = 'T';
     const L = b.long;
-    if (b.tipo === 'K' && !L.key && !M.modsText(L.mods, 'win').length) {
-      L.key = b.key;
-      L.mods = { ...b.mods };
-    }
-    if (b.tipo === 'M' && L.mouse === '1') L.mouse = b.mouse === '1D' ? '1' : b.mouse;
+    const tc = b.tipo === 'K' ? 'K' : 'M';
+    if (M.longIsPristine(L)) {
+      // La larga arranca del mismo tipo y copiando la corta.
+      L.tipo = tc;
+      if (tc === 'K') {
+        L.key = b.key;
+        L.mods = { ...b.mods };
+      } else L.mouse = b.mouse === '1D' ? '1' : b.mouse;
+    } else if (!S.caps.tipoLargaPropio) L.tipo = tc; // sin tipo propio, siempre el de la corta
   } else b.modo = 'P';
   syncDetail();
   applyBtn(S.selected);
@@ -347,8 +370,13 @@ export function initView() {
     if (t.dataset.f && t.closest('#detail')) {
       const b = S.cfg.btns[S.selected];
       if (t.dataset.toggle) setPath(b, t.dataset.f, !getPath(b, t.dataset.f));
-      else if (t.dataset.v !== undefined) setPath(b, t.dataset.f, t.dataset.v);
-      else return;
+      else if (t.dataset.v !== undefined) {
+        setPath(b, t.dataset.f, t.dataset.v);
+        // Al cambiar de tipo no se arrastra una acción que ya no corresponde. Sin tipo propio
+        // la larga sigue a la corta; con tipo propio (TH2+) cada una cambia por su lado.
+        if (t.dataset.f === 'tipo' && !S.caps.tipoLargaPropio) M.resetLong(b, b.tipo === 'K' ? 'K' : 'M');
+        else if (t.dataset.f === 'long.tipo') M.resetLong(b, b.long.tipo);
+      } else return;
       syncDetail();
       applyBtn(S.selected);
     }

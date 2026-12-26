@@ -127,14 +127,17 @@ export function resolvePreset(cmds, osMode) {
  * @property {LongSpec} [largo]    Acción larga. Solo se usa con modo 'T'.
  * @property {number|string} [umbral] Umbral de pulsación larga en ms. Solo modo 'T'.
  *   Vacío / 0 = default del firmware (1000). Se acota a 100..5000.
+ * @property {boolean} [tipoLargaPropio] El firmware (TH2+) acepta `TIPO_LARGA`: se envía como
+ *   token final y la larga puede ser de otro tipo que la corta. Sin esto la larga hereda `tipo`.
  */
 
 /**
- * Acción larga de Tap-Hold. Comparte el `tipo` (M/K) de la acción corta.
+ * Acción larga de Tap-Hold.
  * @typedef {Object} LongSpec
- * @property {'1'|'2'|'4'|'SU'|'SD'} [mouseAction='1'] Solo tipo 'M'.
- * @property {boolean} [mantener]  Mantener clic (solo tipo 'M', no con scroll).
- * @property {string}  [key='']    Solo tipo 'K'.
+ * @property {'M'|'K'} [tipo]      Tipo de la larga. Solo cuenta si `tipoLargaPropio`; si no, es el de la corta.
+ * @property {'1'|'2'|'4'|'SU'|'SD'} [mouseAction='1'] Solo larga de tipo mouse.
+ * @property {boolean} [mantener]  Mantener clic (solo mouse, no con scroll).
+ * @property {string}  [key='']    Solo larga de tipo teclado.
  * @property {boolean} [ctrl]
  * @property {boolean} [shift]
  * @property {boolean} [alt]
@@ -146,14 +149,81 @@ export const TH_DEFAULT_MS = 1000;
 export const TH_MIN_MS = 100;
 export const TH_MAX_MS = 5000;
 
+// ── Capacidades por generación de firmware ───────────────────────────────────
+//
+//   legacy  WHO sin sufijo (R013, R019…)  BTN de 7 campos   sin pulsación larga
+//   TH1     WHO …-TH1                     BTN de 11 campos  corta/larga, la larga hereda el tipo
+//   TH2+    WHO …-TH2 (o mayor)           BTN de 12 campos  corta/larga, tipo propio para la larga
+//
+// "Campos" = los que siguen al literal `BTN` (idx, tipo, modo, …).
+
 /**
- * ¿La versión de firmware (de `OK:WHO:<modelo>:<version>`) soporta Tap-Hold?
- * Los firmwares de prueba terminan en `-TH<n>` (ej. `R013-TH1`).
+ * @typedef {Object} Caps
+ * @property {'legacy'|'TH1'|'TH2'} gen  `'TH2'` vale también para TH3 en adelante.
+ * @property {boolean} tapHold          Hay modo T (corta y larga).
+ * @property {boolean} tipoLargaPropio  La acción larga puede ser de otro tipo (mouse/teclado) que la corta.
+ */
+
+/** @type {Caps} */
+export const CAPS_LEGACY = Object.freeze({ gen: 'legacy', tapHold: false, tipoLargaPropio: false });
+/** @type {Caps} */
+export const CAPS_TH1 = Object.freeze({ gen: 'TH1', tapHold: true, tipoLargaPropio: false });
+/** @type {Caps} */
+export const CAPS_TH2 = Object.freeze({ gen: 'TH2', tapHold: true, tipoLargaPropio: true });
+
+/**
+ * Capacidades según la versión de `OK:WHO:<modelo>:<version>`. Sin sufijo `-TH<n>`, o con
+ * una versión ilegible (WHO fallido), es legacy: el modo más conservador.
+ * @param {string|null|undefined} version
+ * @returns {Caps}
+ */
+export function capsFromVersion(version) {
+  const m = /-TH(\d+)$/.exec(version || '');
+  if (!m) return CAPS_LEGACY;
+  return +m[1] >= 2 ? CAPS_TH2 : CAPS_TH1; // >=2: una TH3 no puede caer al modo viejo
+}
+
+/**
+ * Capacidades según cuántos campos trae cada línea `BTN:` de GETALL (7 / 11 / 12 o más).
+ * @param {number} n campos sin contar el literal `BTN`
+ * @returns {Caps}
+ */
+export function capsFromFieldCount(n) {
+  if (n >= 12) return CAPS_TH2;
+  if (n >= 11) return CAPS_TH1;
+  return CAPS_LEGACY;
+}
+
+/**
+ * Cuántos campos trae una línea `BTN:` (sin contar el literal). 0 si no es una línea BTN.
+ * @param {string} line
+ * @returns {number}
+ */
+export function btnFieldCount(line) {
+  return line.startsWith('BTN:') ? line.split(':').length - 1 : 0;
+}
+
+/**
+ * Capacidades definitivas: el conteo de campos de GETALL manda sobre el nombre de la
+ * versión (es lo que el firmware realmente habla). Sin líneas BTN leídas, queda la versión.
+ * @param {string|null|undefined} version  de WHO
+ * @param {number} fields  campos de las líneas BTN (0 = no se leyó ninguna)
+ * @returns {{ caps: Caps, mismatch: boolean }}
+ */
+export function resolveCaps(version, fields) {
+  const byVersion = capsFromVersion(version);
+  if (!fields) return { caps: byVersion, mismatch: false };
+  const byFields = capsFromFieldCount(fields);
+  return { caps: byFields, mismatch: byFields.gen !== byVersion.gen };
+}
+
+/**
+ * ¿La versión de firmware soporta Tap-Hold? (alias de `capsFromVersion(v).tapHold`)
  * @param {string|null|undefined} version
  * @returns {boolean}
  */
 export function supportsTapHold(version) {
-  return /-TH\d+$/.test(version || '');
+  return capsFromVersion(version).tapHold;
 }
 
 /**
@@ -175,6 +245,8 @@ export function normalizeThreshold(v) {
  *   `CFG:<code>:<tipo>:<modo>:<debounce>:<accion>:<mods>:<flags>`
  *   modo 'T' (solo firmware -TH) agrega 4 campos:
  *   `...:<accionLarga>:<modsLarga>:<flagsLarga>:<umbralMs>`
+ *   y, solo en firmware TH2+ (`tipoLargaPropio`), un quinto: `:<M|K>` (tipo de la larga).
+ *   Si no se manda `TIPO_LARGA`, el firmware hace que la larga herede el tipo de la corta.
  *
  * @param {ButtonSpec} spec
  * @returns {string}
@@ -211,10 +283,13 @@ export function buildButtonCfg(spec) {
   if (modo !== 'T') return base;
 
   const lg = spec.largo || {};
+  // Tipo de la larga: propio solo en TH2+; antes, es el de la corta.
+  /** @type {'M'|'K'} */
+  const tipoL = spec.tipoLargaPropio && lg.tipo ? lg.tipo : tipo === 'M' ? 'M' : 'K';
   let accionL;
   let modsL = '0';
   let flagsL = '0';
-  if (tipo === 'M') {
+  if (tipoL === 'M') {
     accionL = lg.mouseAction || '1';
     if (lg.mantener && accionL !== 'SU' && accionL !== 'SD') flagsL = 'M';
   } else {
@@ -222,7 +297,8 @@ export function buildButtonCfg(spec) {
     accionL = raw ? cvKey(raw) : '0';
     modsL = (lg.ctrl ? 'C' : '') + (lg.shift ? 'S' : '') + (lg.alt ? 'A' : '') + (lg.gui ? 'G' : '') || '0';
   }
-  return `${base}:${accionL}:${modsL}:${flagsL}:${normalizeThreshold(spec.umbral)}`;
+  const out = `${base}:${accionL}:${modsL}:${flagsL}:${normalizeThreshold(spec.umbral)}`;
+  return spec.tipoLargaPropio ? `${out}:${tipoL}` : out;
 }
 
 /**
@@ -331,10 +407,12 @@ export function cfgToCommands(cfg, opts = {}) {
  * @property {number} accion    keycode / char code / acción de mouse.
  * @property {number} mods      bitmask: 1 Ctrl · 2 Shift · 4 Alt · 8 GUI.
  * @property {number} flags     bitmask: 1 doble · 2 toggle/mantener.
- * @property {number} [accionLarga] Solo firmware -TH (línea BTN de 11 campos).
+ * @property {number} [accionLarga] Solo firmware -TH (línea BTN de 11 campos o más).
  * @property {number} [modsLarga]   Idem.
  * @property {number} [flagsLarga]  Idem: 2 = mantener clic.
  * @property {number} [umbral]      Idem: ms; 0 = default (1000).
+ * @property {number} [tipoLarga]   Tipo de la acción larga: 0 mouse · 1 teclado. Siempre presente;
+ *   si el firmware no lo informa (legacy, TH1) es igual a `tipo`.
  */
 
 /**
@@ -385,15 +463,14 @@ export function parseWho(line) {
  * `parseWho`) y cualquier línea desconocida. Equivale a `parseLine()` de
  * `index.html` sin el efecto colateral sobre la promesa de WHO.
  *
- * Las líneas `BTN:` tienen 7 campos (firmware viejo) u 11 (firmware -TH, con
- * acción larga y umbral). Con `opts.requireTapHold` una línea de 7 campos se
- * descarta (el firmware ya se declaró compatible, sería un dato corrupto).
+ * Las líneas `BTN:` se leen por posición y toleran cualquier cantidad de campos:
+ * 7 (legacy), 11 (TH1: + acción larga y umbral), 12 (TH2: + tipo de la larga) o más
+ * (se ignoran los sobrantes). Lo que falta se rellena con 0 y `tipoLarga = tipo`.
  * @param {string} line
  * @param {DeviceCfg} cfg
- * @param {{ requireTapHold?: boolean }} [opts]
  * @returns {DeviceCfg} el mismo `cfg`, por conveniencia.
  */
-export function parseDeviceLine(line, cfg, opts = {}) {
+export function parseDeviceLine(line, cfg) {
   if (line.startsWith('OK:WHO:')) {
     // no-op acá — ver parseWho()
   } else if (line.startsWith('ORIENT:')) {
@@ -406,29 +483,29 @@ export function parseDeviceLine(line, cfg, opts = {}) {
     cfg.fmode = parseInt(line.slice(6), 10);
   } else if (line.startsWith('BTN:')) {
     const p = line.split(':');
-    const extended = isExtendedBtnLine(line);
-    if (opts.requireTapHold && !extended) return cfg;
+    if (p.length < 8) return cfg; // BTN incompleta: no hay de dónde sacar los 7 campos base
+    const n = (/** @type {number} */ i) => (p[i] === undefined || p[i] === '' ? 0 : +p[i]);
+    const tipo = +p[2];
     /** @type {ButtonCfg} */
     const b = {
-      tipo: +p[2], modo: +p[3] === 2 ? 0 : +p[3], // 2 (holdeable heredado) → "Al presionar"
+      tipo, modo: +p[3] === 2 ? 0 : +p[3], // 2 (holdeable heredado) → "Al presionar"
       debounce: +p[4], accion: +p[5], mods: +p[6], flags: +p[7],
+      accionLarga: n(8), modsLarga: n(9), flagsLarga: n(10), umbral: n(11),
+      tipoLarga: p.length > 12 && p[12] !== '' ? +p[12] : tipo,
     };
-    if (extended) {
-      b.accionLarga = +p[8]; b.modsLarga = +p[9]; b.flagsLarga = +p[10]; b.umbral = +p[11];
-    }
     cfg.btns[p[1]] = b;
   }
   return cfg;
 }
 
 /**
- * ¿Es una línea `BTN:` de 11 campos (firmware con Tap-Hold)?
+ * ¿Es una línea `BTN:` de 11 campos o más (firmware con Tap-Hold)?
  * Los "7 campos" del formato viejo no cuentan el literal `BTN`.
  * @param {string} line
  * @returns {boolean}
  */
 export function isExtendedBtnLine(line) {
-  return line.startsWith('BTN:') && line.split(':').length >= 12;
+  return btnFieldCount(line) >= 11;
 }
 
 /**
@@ -438,7 +515,7 @@ export function isExtendedBtnLine(line) {
  * @returns {string | null}
  */
 export function describeDeviceError(line) {
-  const m = /^ERR:(MODE|ACTIONLARGA|MODSLARGA|FLAGSLARGA|THRESHOLD)\b/.exec(line);
+  const m = /^ERR:(MODE|ACTIONLARGA|MODSLARGA|FLAGSLARGA|THRESHOLD|TYPELARGA)\b/.exec(line);
   if (!m) return null;
   /** @type {Record<string, string>} */
   const msgs = {
@@ -447,6 +524,7 @@ export function describeDeviceError(line) {
     MODSLARGA: 'Modificadores inválidos en la acción larga.',
     FLAGSLARGA: 'Opción inválida en la acción larga (mantener clic solo aplica al mouse).',
     THRESHOLD: 'Falta o es inválido el umbral de pulsación larga.',
+    TYPELARGA: 'Tipo inválido para la acción larga (tiene que ser mouse o teclado).',
   };
   return msgs[m[1]];
 }

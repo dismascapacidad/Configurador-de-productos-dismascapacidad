@@ -41,6 +41,15 @@ modo_O = Una vez por pulsación: aunque mantengas apretado el botón, la acción
 # Dónde: número de milisegundos en el título de la tarjeta "Pulsación larga".
 umbral = Cuánto tiempo hay que mantener apretado para que cuente como pulsación larga. Vacío = 1000 ms (1 segundo).
 
+# Dónde: fila "Esta pulsación va a funcionar como", dentro de la tarjeta "Pulsación larga" (solo firmware con tipo propio).
+tipo_larga = Tipo de la pulsación larga. Puede ser distinto al de la corta: por ejemplo, un clic de mouse al tocar y una tecla al mantener apretado.
+# Dónde: aviso dentro de la tarjeta "Pulsación larga" (firmware con corta y larga, sin tipo propio).
+tipo_larga_igual = En este firmware la pulsación larga tiene que ser del mismo tipo que la corta. Con un firmware más nuevo se pueden combinar mouse y teclado.
+
+# ── Qué habilita el firmware ─────────────────────────────────────────────────
+# Dónde: debajo del nombre del dispositivo, en la barra lateral.
+fw_caps = Funciones que habilita la versión de firmware de este dispositivo.
+
 # ── Filtro de rebote ─────────────────────────────────────────────────────────
 # Dónde: fila "Ignorar rebotes durante … ms", dentro de la configuración del botón.
 debounce = Algunos botones “rebotan” y mandan varias pulsaciones por una sola. Durante este tiempo se ignoran las pulsaciones nuevas. 0 = no filtrar.

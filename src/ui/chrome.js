@@ -141,7 +141,7 @@ function askDisconnect() {
   const p = S.prod;
   if (!p) return;
   const set = M.arrowSetOf(p);
-  const ctx = { target: S.target, th: S.soportaTapHold };
+  const ctx = { target: S.target, caps: S.caps };
   const arrowsAreButtons = !!set && S.cfg.arrows.fmode === 0;
   let h = '';
   if (set) h += `<div class="sum-sec arrow">${esc(set.group)}</div><div class="sum-row">${esc(M.arrowsSentence(S.cfg.arrows, set))}</div>`;
