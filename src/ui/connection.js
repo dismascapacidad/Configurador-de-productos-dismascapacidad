@@ -40,9 +40,8 @@ export const queue = new M.SendQueue(
 /** @type {((v: { model: string, version: string } | null) => void) | null} */
 let whoResolve = null;
 let lastLineAt = 0;
-
-/** Último error ERR:* ligado a Tap-Hold / modo de disparo. */
-let lastDeviceError = '';
+/** Campos de las líneas BTN del GETALL en curso (7 legacy · 11 TH1 · 12+ TH2). 0 = ninguna. */
+let btnFields = 0;
 
 function onLine(/** @type {string} */ line) {
   addLog(line, 'in');
@@ -57,27 +56,41 @@ function onLine(/** @type {string} */ line) {
   }
   const err = Protocol.describeDeviceError(line);
   if (err) {
-    lastDeviceError = err;
     toast('⚠️', err);
+    resyncAfterError();
     return;
   }
-  // Red de seguridad: BTN de 11 campos ⇒ firmware compatible aunque el WHO no lo dijera.
-  if (!S.soportaTapHold && Protocol.isExtendedBtnLine(line)) {
-    addLog('BTN con 11 campos: se trata el dispositivo como compatible con Tap-Hold.', 'w');
-    S.soportaTapHold = true;
-  }
-  if (S.soportaTapHold && line.startsWith('BTN:') && !Protocol.isExtendedBtnLine(line)) {
-    addLog('Línea BTN de 7 campos con firmware -TH (se esperan 11): ignorada.', 'w');
-    return;
-  }
-  Protocol.parseDeviceLine(line, S.devCfg, { requireTapHold: S.soportaTapHold });
+  btnFields = Math.max(btnFields, Protocol.btnFieldCount(line));
+  Protocol.parseDeviceLine(line, S.devCfg); // tolera 7, 11 o 12+ campos por BTN
 }
 
-/** Devuelve (y borra) el último error de Tap-Hold que informó el dispositivo. */
-export function takeDeviceError() {
-  const e = lastDeviceError;
-  lastDeviceError = '';
-  return e;
+/**
+ * Ante un ERR:* el firmware pudo quedar con el botón a medias (va cambiando su RAM mientras
+ * lee el comando). Se vuelve a leer todo y se redibuja con lo que realmente quedó, en lugar
+ * de dar por hecho que no pasó nada.
+ */
+let resyncing = false;
+let resyncAgain = false;
+async function resyncAfterError() {
+  if (resyncing) {
+    resyncAgain = true;
+    return;
+  }
+  resyncing = true;
+  try {
+    do {
+      resyncAgain = false;
+      await queue.flush();
+      if (!S.connected || !S.prod) return;
+      addLog('El dispositivo informó un error: se vuelve a leer su configuración.', 'w');
+      await readDeviceConfig();
+      if (!S.connected) return;
+      adoptDeviceConfig(true);
+      events.loaded();
+    } while (resyncAgain && S.connected);
+  } finally {
+    resyncing = false;
+  }
 }
 
 // ── Envío ────────────────────────────────────────────────────────────────────
@@ -107,25 +120,38 @@ export async function send(/** @type {string} */ cmd) {
 async function readDeviceConfig() {
   S.devCfg = Protocol.emptyCfg();
   lastLineAt = 0;
+  btnFields = 0;
   await send('GETALL');
   const t0 = Date.now();
   while (Date.now() - t0 < 3500) {
     await sleep(100);
     if (lastLineAt && Date.now() - lastLineAt > 350) break;
   }
+  // Lo que el firmware habla de verdad (campos por BTN) manda sobre lo que dice su versión.
+  const { caps, mismatch } = Protocol.resolveCaps(S.fw, btnFields);
+  if (mismatch) {
+    const msg = `La versión (${S.fw || 'sin WHO'}) no coincide con el formato de GETALL (${btnFields} campos por BTN): se usa el formato (${caps.gen}).`;
+    addLog(msg, 'w');
+    console.warn(msg);
+  }
+  S.caps = caps;
 }
 
-/** Lo leído → `S.cfg`, y anota en la cola qué comandos equivalen a lo que ya tiene el dispositivo. */
-function adoptDeviceConfig() {
-  S.cfg = M.fromDevice(S.prod, S.devCfg, S.soportaTapHold);
+/**
+ * Lo leído → `S.cfg`, y anota en la cola qué comandos equivalen a lo que ya tiene el dispositivo.
+ * Con `keepSelection` se queda en el botón que se estaba editando (al releer tras un error).
+ */
+function adoptDeviceConfig(keepSelection = false) {
+  S.cfg = M.fromDevice(S.prod, S.devCfg, S.caps);
   queue.reset();
   for (const b of M.allButtons(S.prod)) {
     if (S.devCfg.btns[String(Protocol.CODE_TO_IDX[b.code])]) {
-      queue.prime('btn:' + b.code, M.buttonCommands(b.code, S.cfg.btns[b.code], S.soportaTapHold));
+      queue.prime('btn:' + b.code, M.buttonCommands(b.code, S.cfg.btns[b.code], S.caps));
     }
   }
   if (M.arrowSetOf(S.prod) && S.devCfg.fmode != null) queue.prime('arrows', M.arrowCommands(S.cfg.arrows));
-  S.selected = S.prod.mainBtns[0].code;
+  const stillThere = keepSelection && S.cfg.btns[S.selected];
+  if (!stillThere) S.selected = S.prod.mainBtns[0].code;
 }
 
 // ── Después de abrir el enlace: WHO → producto → GETALL ──────────────────────
@@ -143,9 +169,10 @@ async function postConnect() {
   await send('WHO');
   const who = /** @type {{ model: string, version: string } | null} */ (await whoPromise);
 
-  S.soportaTapHold = Protocol.supportsTapHold(who?.version);
+  // Primera estimación por la versión; se confirma con el formato de GETALL (readDeviceConfig).
   S.fw = who?.version || '';
-  if (S.soportaTapHold) addLog('Firmware con Tap-Hold detectado: ' + who?.version);
+  S.caps = Protocol.capsFromVersion(S.fw);
+  if (S.caps.tapHold) addLog(`Firmware con Tap-Hold detectado: ${S.fw} (${S.caps.gen}).`);
 
   /** @type {any} */
   const whoToProd = WHO_TO_PROD;
@@ -253,7 +280,7 @@ export async function disconnect(physical = false) {
   }
   S.conn = null;
   queue.reset();
-  S.soportaTapHold = false;
+  S.caps = Protocol.CAPS_LEGACY;
   S.fw = '';
   S.prod = null;
   if (was) {

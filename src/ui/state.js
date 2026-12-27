@@ -18,8 +18,13 @@ export const S = {
   conn: /** @type {any} */ (null),
   /** Versión de firmware informada por WHO (texto) o `''`. */
   fw: '',
-  /** ¿El firmware soporta Tap-Hold (pulsación corta y larga)? Se recalcula en cada conexión. */
-  soportaTapHold: false,
+  /**
+   * Qué sabe hacer el firmware conectado (corta y larga, tipo propio para la larga). Se
+   * recalcula en cada conexión y vuelve a legacy al desconectar. Toda la UI y todo `CFG:`
+   * dependen de esto, nunca de comparar la versión a mano.
+   * @type {import('../protocol.js').Caps}
+   */
+  caps: Protocol.CAPS_LEGACY,
   /** Sistema de la computadora donde se USA el dispositivo (solo cambia los nombres de teclas). */
   target: /** @type {'win'|'mac'} */ ('win'),
   /** Configuración mostrada y editada. */

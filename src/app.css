@@ -281,6 +281,8 @@ select,input[type=number],.keybox{height:36px}
 .devcard img{height:38px;width:52px;object-fit:contain}
 .devcard .dn{font-weight:800;font-size:15px;color:var(--p-acc-ink);line-height:1.2}
 .devcard .dm{font-size:11.5px;color:var(--p-text2)}
+.devcard .dm.caps{font-weight:700;color:var(--p-acc-ink)}
+.same-type{font-size:12.5px;font-weight:600;color:var(--p-text2);padding:2px 0 4px}
 .side-group{padding:8px 8px 3px}
 .side-item{padding:7px 10px}
 .arrow-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:2px 2px 0}
@@ -417,3 +419,4 @@ body{padding:8px 16px}
 .modal{max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden}
 .modal.log{overflow:hidden}
 .summary,.pick-list{overflow:auto;min-height:0}
+.acard .step.stack{grid-template-columns:1fr;gap:4px}

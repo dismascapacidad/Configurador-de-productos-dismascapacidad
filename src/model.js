@@ -125,7 +125,7 @@ export const MODO_TEXT = { P: 'Al presionar', R: 'Al soltar', O: 'Una vez por pu
 
 /**
  * @typedef {{ c: boolean, s: boolean, a: boolean, g: boolean }} Mods
- * @typedef {{ key: string, mods: Mods, mouse: string }} LongAction
+ * @typedef {{ tipo: 'K'|'M', key: string, mods: Mods, mouse: string }} LongAction
  * @typedef {Object} Btn
  * @property {'K'|'M'|'X'} tipo
  * @property {'P'|'R'|'O'|'T'} modo  'T' = corta y larga (solo firmware -TH)
@@ -134,7 +134,7 @@ export const MODO_TEXT = { P: 'Al presionar', R: 'Al soltar', O: 'Una vez por pu
  * @property {Mods} mods
  * @property {string} mouse
  * @property {string} umbral  ms como texto; '' = el del firmware
- * @property {LongAction} long
+ * @property {LongAction} long  `long.tipo` solo vale con firmware TH2+ (ver `longTipo`)
  * @typedef {{ fmode: number, orient: number, vel: number, acel: boolean }} Arrows
  */
 
@@ -144,8 +144,30 @@ export const newMods = () => ({ c: false, s: false, a: false, g: false });
 export function newButton(/** @type {'K'|'M'|'X'} */ tipo = 'M', mouse = '1', key = '') {
   return {
     tipo, modo: 'P', debounce: 0, key, mods: newMods(), mouse, umbral: '',
-    long: { key: '', mods: newMods(), mouse: '1' },
+    long: { tipo: tipo === 'K' ? 'K' : 'M', key: '', mods: newMods(), mouse: '1' },
   };
+}
+
+/**
+ * Tipo con el que se interpreta y se envía la acción larga. Con firmware TH2+ es el
+ * propio (`b.long.tipo`); antes, la larga hereda el de la corta.
+ * @param {Btn} b
+ * @param {import('./protocol.js').Caps} caps
+ * @returns {'K'|'M'}
+ */
+export function longTipo(b, caps) {
+  if (caps.tipoLargaPropio) return b.long.tipo;
+  return b.tipo === 'K' ? 'K' : 'M';
+}
+
+/** ¿La acción larga está sin tocar (sin tecla, sin modificadores, mouse por defecto)? */
+export function longIsPristine(/** @type {LongAction} */ L) {
+  return !L.key && !MODS.some((k) => L.mods[k]) && L.mouse === '1';
+}
+
+/** Deja la acción larga vacía con el tipo dado (al cambiar de tipo no se arrastra nada). */
+export function resetLong(/** @type {Btn} */ b, /** @type {'K'|'M'} */ tipo) {
+  b.long = { tipo, key: '', mods: newMods(), mouse: '1' };
 }
 
 /** @returns {Arrows} */
@@ -204,18 +226,18 @@ export function defaultConfig(/** @type {any} */ prod) {
 // ── Estado ⇄ protocolo ───────────────────────────────────────────────────────
 
 /** ¿Este botón está en modo "corta y larga"? */
-export function isDual(/** @type {Btn} */ b, /** @type {boolean} */ th) {
-  return b.modo === 'T' && th && b.tipo !== 'X';
+export function isDual(/** @type {Btn} */ b, /** @type {import('./protocol.js').Caps} */ caps) {
+  return b.modo === 'T' && caps.tapHold && b.tipo !== 'X';
 }
 
 /**
  * Estado de un botón → `ButtonSpec` de protocol.js.
  * @param {string} code
  * @param {Btn} b
- * @param {boolean} th el firmware soporta Tap-Hold
+ * @param {import('./protocol.js').Caps} caps capacidades del firmware conectado
  */
-export function specOf(code, b, th) {
-  const dual = isDual(b, th);
+export function specOf(code, b, caps) {
+  const dual = isDual(b, caps);
   const L = b.long;
   return {
     code,
@@ -226,8 +248,10 @@ export function specOf(code, b, th) {
     mouseAction: dual && b.mouse === '1M' ? '1' : b.mouse,
     key: keyToSpec(b.key),
     ctrl: b.mods.c, shift: b.mods.s, alt: b.mods.a, gui: b.mods.g,
+    tipoLargaPropio: dual && caps.tipoLargaPropio,
     largo: dual
       ? {
+          tipo: longTipo(b, caps),
           mouseAction: L.mouse === '1M' ? '1' : L.mouse,
           mantener: L.mouse === '1M',
           key: keyToSpec(L.key),
@@ -239,8 +263,8 @@ export function specOf(code, b, th) {
 }
 
 /** Comandos que llevan un botón a su estado. */
-export function buttonCommands(/** @type {string} */ code, /** @type {Btn} */ b, /** @type {boolean} */ th) {
-  return [Protocol.buildButtonCfg(/** @type {any} */ (specOf(code, b, th)))];
+export function buttonCommands(/** @type {string} */ code, /** @type {Btn} */ b, /** @type {import('./protocol.js').Caps} */ caps) {
+  return [Protocol.buildButtonCfg(/** @type {any} */ (specOf(code, b, caps)))];
 }
 
 /** Comandos del bloque de flechas. */
@@ -267,10 +291,10 @@ function mouseFromWire(/** @type {number} */ accion, /** @type {number} */ flags
  * fábrica y pisa solo lo que el dispositivo informó.
  * @param {any} prod
  * @param {any} devCfg forma de `Protocol.emptyCfg()`
- * @param {boolean} th
+ * @param {import('./protocol.js').Caps} caps
  * @returns {{ btns: Record<string, Btn>, arrows: Arrows }}
  */
-export function fromDevice(prod, devCfg, th) {
+export function fromDevice(prod, devCfg, caps) {
   const out = defaultConfig(prod);
   const MODO = /** @type {Record<number, 'P'|'R'|'O'|'T'>} */ ({ 0: 'P', 1: 'R', 3: 'O', 4: 'T' });
   for (const b of allButtons(prod)) {
@@ -279,7 +303,7 @@ export function fromDevice(prod, devCfg, th) {
     const st = newButton(c.tipo === 2 ? 'X' : c.tipo === 0 ? 'M' : 'K');
     st.debounce = c.debounce > 0 ? c.debounce : 0;
     const modo = MODO[c.modo] ?? 'P';
-    st.modo = modo === 'T' && !th ? 'P' : modo;
+    st.modo = modo === 'T' && !caps.tapHold ? 'P' : modo;
     if (st.tipo === 'M') {
       st.mouse = mouseFromWire(c.accion, c.flags);
     } else if (st.tipo === 'K') {
@@ -290,15 +314,18 @@ export function fromDevice(prod, devCfg, th) {
       const f = /** @type {any} */ (FACTORY)[b.code]();
       st.mouse = f.mouse; st.key = f.key;
     }
-    if (st.modo === 'T') {
-      if (st.tipo === 'M') {
+    if (st.modo === 'T' && st.tipo !== 'X') {
+      // Tipo de la larga: el que informa el firmware TH2+ (0 mouse · 1 teclado); si no, el de la corta.
+      const lt = caps.tipoLargaPropio && (c.tipoLarga === 0 || c.tipoLarga === 1) ? (c.tipoLarga === 0 ? 'M' : 'K') : st.tipo;
+      st.long.tipo = lt;
+      if (lt === 'M') {
         const m = mouseFromWire(c.accionLarga, 0);
         st.long.mouse = c.flagsLarga & 2 && m === '1' ? '1M' : m;
-        if (st.mouse === '1M') st.mouse = '1';
-      } else if (st.tipo === 'K') {
+      } else {
         st.long.key = keyFromWire(c.accionLarga);
         st.long.mods = modsFromBits(c.modsLarga);
       }
+      if (st.mouse === '1M') st.mouse = '1';
       st.umbral = c.umbral > 0 ? String(c.umbral) : '';
     }
     out.btns[b.code] = st;
@@ -335,15 +362,15 @@ export function actionText(tipo, a, long, target) {
  * Frase completa de un botón: la que se lee abajo del detalle y en el resumen al desconectar.
  * @param {{ label: string }} meta
  * @param {Btn} b
- * @param {{ target: 'win'|'mac', th: boolean }} ctx
+ * @param {{ target: 'win'|'mac', caps: import('./protocol.js').Caps }} ctx
  */
 export function sentence(meta, b, ctx) {
   const name = meta.label;
   if (b.tipo === 'X') return `${name}: desactivado, no hace nada.`;
   const short = actionText(b.tipo, b, false, ctx.target);
-  if (isDual(b, ctx.th)) {
+  if (isDual(b, ctx.caps)) {
     const ms = b.umbral || Protocol.TH_DEFAULT_MS;
-    return `${name}: pulsación corta → ${short}. Pulsación larga (más de ${ms} ms) → ${actionText(b.tipo, b.long, true, ctx.target)}.`;
+    return `${name}: pulsación corta → ${short}. Pulsación larga (más de ${ms} ms) → ${actionText(longTipo(b, ctx.caps), b.long, true, ctx.target)}.`;
   }
   const modo = /** @type {any} */ (MODO_TEXT)[b.modo] || MODO_TEXT.P;
   const art = /^(Flecha|Entrada)/.test(name) ? 'la' : 'el';
@@ -351,11 +378,11 @@ export function sentence(meta, b, ctx) {
 }
 
 /** Resumen de una línea para la barra lateral. */
-export function shortSummary(/** @type {Btn} */ b, /** @type {{ target: 'win'|'mac', th: boolean }} */ ctx) {
+export function shortSummary(/** @type {Btn} */ b, /** @type {{ target: 'win'|'mac', caps: import('./protocol.js').Caps }} */ ctx) {
   if (b.tipo === 'X') return 'Desactivado';
   const s = actionText(b.tipo, b, false, ctx.target).replace(/^tecla /, '');
   const cap = s.charAt(0).toUpperCase() + s.slice(1);
-  return isDual(b, ctx.th) ? cap + ' / ' + actionText(b.tipo, b.long, true, ctx.target).replace(/^tecla /, '') : cap;
+  return isDual(b, ctx.caps) ? cap + ' / ' + actionText(longTipo(b, ctx.caps), b.long, true, ctx.target).replace(/^tecla /, '') : cap;
 }
 
 const ORIENT_TEXT = ['normal', 'girado a la derecha', 'girado a la izquierda', 'invertido'];

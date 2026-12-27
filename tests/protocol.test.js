@@ -143,6 +143,9 @@ test('parseWho: null para cualquier otra línea', () => {
 
 // ── parseDeviceLine ────────────────────────────────────────────────────────
 
+/** Lo que el parser rellena cuando la línea BTN no trae acción larga (legacy). */
+const NO_LONG = { accionLarga: 0, modsLarga: 0, flagsLarga: 0, umbral: 0 };
+
 test('parseDeviceLine: vuelca ORIENT/VEL/ACEL/FMODE/BTN en el cfg', () => {
   const cfg = P.emptyCfg();
   ['FMODE:1', 'ORIENT:2', 'VEL:35', 'ACEL:1',
@@ -150,8 +153,8 @@ test('parseDeviceLine: vuelca ORIENT/VEL/ACEL/FMODE/BTN en el cfg', () => {
   expect(cfg).toEqual({
     orient: 2, vel: 35, acel: 1, fmode: 1,
     btns: {
-      0: { tipo: 0, modo: 0, debounce: 0, accion: 1, mods: 0, flags: 0 },
-      2: { tipo: 1, modo: 0, debounce: 50, accion: 99, mods: 1, flags: 0 },
+      0: { tipo: 0, modo: 0, debounce: 0, accion: 1, mods: 0, flags: 0, ...NO_LONG, tipoLarga: 0 },
+      2: { tipo: 1, modo: 0, debounce: 50, accion: 99, mods: 1, flags: 0, ...NO_LONG, tipoLarga: 1 },
     },
   });
 });
@@ -253,16 +256,29 @@ test('parseDeviceLine: BTN de 11 campos (Tap-Hold) y de 7 conviven', () => {
   expect(cfg.btns[0]).toEqual({
     tipo: 0, modo: 4, debounce: 0, accion: 1, mods: 0, flags: 0,
     accionLarga: 1, modsLarga: 0, flagsLarga: 2, umbral: 400,
+    tipoLarga: 0, // TH1 no informa el tipo de la larga: es el de la corta
   });
-  expect(cfg.btns[1]).toEqual({ tipo: 0, modo: 0, debounce: 0, accion: 1, mods: 0, flags: 0 });
+  expect(cfg.btns[1]).toEqual({ tipo: 0, modo: 0, debounce: 0, accion: 1, mods: 0, flags: 0, ...NO_LONG, tipoLarga: 0 });
 });
 
-test('parseDeviceLine: con requireTapHold se descartan las líneas BTN de 7 campos', () => {
+test('parseDeviceLine: BTN de 12 campos (TH2) trae el tipo propio de la larga', () => {
   const cfg = P.emptyCfg();
-  P.parseDeviceLine('BTN:1:0:0:0:1:0:0', cfg, { requireTapHold: true });
-  expect(cfg.btns).toEqual({});
-  P.parseDeviceLine('BTN:1:0:0:0:1:0:0:0:0:0:0', cfg, { requireTapHold: true });
-  expect(cfg.btns[1].umbral).toBe(0);
+  P.parseDeviceLine('BTN:0:0:4:0:1:0:0:215:0:0:600:1', cfg); // corta mouse, larga teclado Enter
+  P.parseDeviceLine('BTN:3:1:4:0:215:0:0:1:0:2:600:0', cfg); // corta teclado, larga mouse
+  expect(cfg.btns[0].tipo).toBe(0);
+  expect(cfg.btns[0].tipoLarga).toBe(1);
+  expect(cfg.btns[0].accionLarga).toBe(215);
+  expect(cfg.btns[3].tipoLarga).toBe(0);
+  expect(cfg.btns[3].flagsLarga).toBe(2);
+});
+
+test('parseDeviceLine: tolera campos de más (TH3+) y descarta BTN incompletas', () => {
+  const cfg = P.emptyCfg();
+  P.parseDeviceLine('BTN:0:0:4:0:1:0:0:215:0:0:600:1:99:42', cfg);
+  expect(cfg.btns[0].tipoLarga).toBe(1);
+  expect(cfg.btns[0].umbral).toBe(600);
+  P.parseDeviceLine('BTN:1:0:0', cfg);
+  expect(cfg.btns[1]).toBeUndefined();
 });
 
 test('parseDeviceLine: modo 2 (holdeable heredado) se degrada a 0', () => {
@@ -298,4 +314,94 @@ test('describeDeviceError: errores de Tap-Hold legibles; el resto null', () => {
   }
   expect(P.describeDeviceError('ERR:FOO')).toBeNull();
   expect(P.describeDeviceError('OK:CFG')).toBeNull();
+});
+
+// ── Generaciones de firmware (legacy / TH1 / TH2) ──────────────────────────
+
+test('capsFromVersion: legacy sin sufijo, TH1, TH2 y TH3 en adelante', () => {
+  expect(P.capsFromVersion('R013')).toBe(P.CAPS_LEGACY);
+  expect(P.capsFromVersion('R019')).toBe(P.CAPS_LEGACY);
+  expect(P.capsFromVersion('R013-TH1')).toBe(P.CAPS_TH1);
+  expect(P.capsFromVersion('R019-TH2')).toBe(P.CAPS_TH2);
+  expect(P.capsFromVersion('R019-TH3')).toBe(P.CAPS_TH2); // >=2: una futura TH3 no cae al modo viejo
+  expect(P.capsFromVersion('R019-TH12')).toBe(P.CAPS_TH2);
+});
+
+test('capsFromVersion: WHO fallido o ilegible → legacy (lo más conservador)', () => {
+  for (const v of [undefined, null, '', 'basura', 'R013-TH', 'R013-THx', 'TH2-R013']) {
+    expect(P.capsFromVersion(v)).toBe(P.CAPS_LEGACY);
+  }
+});
+
+test('capacidades de cada generación', () => {
+  expect(P.CAPS_LEGACY).toEqual({ gen: 'legacy', tapHold: false, tipoLargaPropio: false });
+  expect(P.CAPS_TH1).toEqual({ gen: 'TH1', tapHold: true, tipoLargaPropio: false });
+  expect(P.CAPS_TH2).toEqual({ gen: 'TH2', tapHold: true, tipoLargaPropio: true });
+});
+
+test('btnFieldCount y capsFromFieldCount: 7 legacy · 11 TH1 · 12+ TH2', () => {
+  expect(P.btnFieldCount('BTN:0:0:0:0:1:0:0')).toBe(7);
+  expect(P.btnFieldCount('BTN:0:0:4:0:1:0:0:1:0:2:400')).toBe(11);
+  expect(P.btnFieldCount('BTN:0:0:4:0:1:0:0:1:0:2:400:0')).toBe(12);
+  expect(P.btnFieldCount('FMODE:1')).toBe(0);
+  expect(P.capsFromFieldCount(7)).toBe(P.CAPS_LEGACY);
+  expect(P.capsFromFieldCount(11)).toBe(P.CAPS_TH1);
+  expect(P.capsFromFieldCount(12)).toBe(P.CAPS_TH2);
+  expect(P.capsFromFieldCount(14)).toBe(P.CAPS_TH2);
+});
+
+test('resolveCaps: el conteo de campos manda sobre la versión, y avisa si no coinciden', () => {
+  expect(P.resolveCaps('R013-TH1', 11)).toEqual({ caps: P.CAPS_TH1, mismatch: false });
+  expect(P.resolveCaps('R019-TH2', 12)).toEqual({ caps: P.CAPS_TH2, mismatch: false });
+  expect(P.resolveCaps('R013', 7)).toEqual({ caps: P.CAPS_LEGACY, mismatch: false });
+  // El WHO dice TH2 pero el firmware habla TH1: manda el formato.
+  expect(P.resolveCaps('R019-TH2', 11)).toEqual({ caps: P.CAPS_TH1, mismatch: true });
+  // El WHO no dice nada (o dice legacy) pero hay 12 campos: es TH2.
+  expect(P.resolveCaps('R019', 12)).toEqual({ caps: P.CAPS_TH2, mismatch: true });
+  expect(P.resolveCaps('R013-TH1', 7)).toEqual({ caps: P.CAPS_LEGACY, mismatch: true });
+  // Sin líneas BTN leídas queda lo que dijo el WHO.
+  expect(P.resolveCaps('R019-TH2', 0)).toEqual({ caps: P.CAPS_TH2, mismatch: false });
+  expect(P.resolveCaps(undefined, 0)).toEqual({ caps: P.CAPS_LEGACY, mismatch: false });
+});
+
+test('buildButtonCfg TH2: token final M/K con la larga de tipo propio (ejemplos del protocolo)', () => {
+  const th2 = /** @type {const} */ ({ tipoLargaPropio: true });
+  expect(P.buildButtonCfg({
+    code: 'BR', tipo: 'M', modo: 'T', mouseAction: '1', ...th2,
+    largo: { tipo: 'K', key: 'ENTER' }, umbral: 600,
+  })).toBe('CFG:BR:M:T:0:1:-:-:215:0:0:600:K');
+  expect(P.buildButtonCfg({
+    code: 'BC', tipo: 'K', modo: 'T', key: 'ENTER', ...th2,
+    largo: { tipo: 'M', mouseAction: '1' }, umbral: 600,
+  })).toBe('CFG:BC:K:T:0:215:-:-:1:0:0:600:M');
+  expect(P.buildButtonCfg({
+    code: 'BN', tipo: 'K', modo: 'T', key: 'a', ...th2,
+    largo: { tipo: 'M', mouseAction: 'SU', mantener: true }, umbral: 500,
+  })).toBe('CFG:BN:K:T:0:a:-:-:SU:0:0:500:M'); // mantener no cuenta con scroll
+});
+
+test('buildButtonCfg TH2: la larga de teclado lleva modificadores; el tipo cruzado no mezcla campos', () => {
+  expect(P.buildButtonCfg({
+    code: 'BR', tipo: 'M', modo: 'T', mouseAction: '1', tipoLargaPropio: true,
+    largo: { tipo: 'K', key: 'c', ctrl: true, shift: true, mouseAction: '2', mantener: true }, umbral: 0,
+  })).toBe('CFG:BR:M:T:0:1:-:-:c:CS:0:0:K');
+});
+
+test('buildButtonCfg: sin tipoLargaPropio (TH1) el tipo de la larga es el de la corta y no hay token final', () => {
+  expect(P.buildButtonCfg({
+    code: 'BR', tipo: 'M', modo: 'T', mouseAction: '1',
+    largo: { tipo: 'K', key: 'ENTER', mouseAction: '2' }, umbral: 400, // el tipo propio se ignora
+  })).toBe('CFG:BR:M:T:0:1:-:-:2:0:0:400');
+});
+
+test('buildButtonCfg: TH2 con el botón desactivado o fuera de modo T no manda TIPO_LARGA', () => {
+  expect(P.buildButtonCfg({ code: 'BR', tipo: 'X', modo: 'T', tipoLargaPropio: true, largo: { tipo: 'K' } }))
+    .toBe('CFG:BR:X:P:0:0:-:-');
+  expect(P.buildButtonCfg({ code: 'BR', tipo: 'K', modo: 'R', key: 'a', tipoLargaPropio: true, largo: { tipo: 'M' } }))
+    .toBe('CFG:BR:K:R:0:a:-:-');
+});
+
+test('describeDeviceError: ERR:TYPELARGA se muestra como mensaje legible', () => {
+  expect(typeof P.describeDeviceError('ERR:TYPELARGA')).toBe('string');
+  expect(P.describeDeviceError('ERR:TYPELARGA')).toContain('Tipo');
 });
