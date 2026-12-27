@@ -150,6 +150,10 @@ const mouseSel = (/** @type {string[][]} */ list, /** @type {string} */ f) =>
 const R = (/** @type {string} */ cond, /** @type {string} */ inner) => `<div class="reveal" data-r="${cond}"><div>${inner}</div></div>`;
 const step = (/** @type {string} */ lead, /** @type {string} */ fields) => `<div class="step"><div class="lead">${lead}</div><div class="fields">${fields}</div></div>`;
 
+/** "Esta pulsación va a funcionar como …" dentro de la tarjeta de la corta o de la larga (fila apilada: la tarjeta es angosta). */
+const pulseTypeStep = (/** @type {string} */ f, /** @type {string[][]} */ list, /** @type {string} */ cur, /** @type {string} */ tip) =>
+  `<div class="step stack"><div class="lead">Esta pulsación va a funcionar como</div><div class="fields"><div class="seg" role="radiogroup"${tip ? ` data-tip-key="${tip}"` : ''}>${seg(list, f, cur)}</div></div></div>`;
+
 const debounceInput = (/** @type {string} */ unit) =>
   `<input type="number" data-f="debounce" min="0" max="5000" step="50" aria-label="Milisegundos de filtro de rebote"><span class="unit">${unit}</span>`;
 
@@ -190,7 +194,7 @@ export function renderDetail() {
       </div>
     </div>
     <div class="d-body">
-      ${R('always', step(`${isArrow && set ? (set.article === 'la' ? 'Esta ' : 'Este ') + set.noun : 'Este botón'} va a funcionar como`, `<div class="seg" role="radiogroup">${seg([['K', 'Teclado', 'tipo_K'], ['M', 'Mouse', 'tipo_M'], ['X', 'Desactivado', 'tipo_X']], 'tipo', b.tipo)}</div>`))}
+      ${R('top', step(`${isArrow && set ? (set.article === 'la' ? 'Esta ' : 'Este ') + set.noun : 'Este botón'} va a funcionar como`, `<div class="seg" role="radiogroup">${seg([['K', 'Teclado', 'tipo_K'], ['M', 'Mouse', 'tipo_M'], ['X', 'Desactivado', 'tipo_X']], 'tipo', b.tipo)}</div>`))}
 
       ${R('single', `<div class="acard single">
         <div class="acard-head"><span class="t">Acción</span><span class="sub">cada vez que lo uso</span></div>
@@ -202,12 +206,13 @@ export function renderDetail() {
       ${R('dual', `<div class="duo">
         <div class="acard">
           <div class="acard-head"><span class="t">Pulsación corta</span><span class="sub">si lo toco y lo suelto rápido</span></div>
+          ${pulseTypeStep('tipo', [['K', 'Teclado', 'tipo_K'], ['M', 'Mouse', 'tipo_M']], b.tipo, '')}
           ${actionFields('')}
         </div>
         <div class="acard">
           <div class="acard-head"><span class="t">Pulsación larga</span><span class="s"><span class="sub">si lo mantengo más de</span>
             <input type="number" data-f="umbral" min="${Protocol.TH_MIN_MS}" max="${Protocol.TH_MAX_MS}" step="50" placeholder="${Protocol.TH_DEFAULT_MS}" data-tip-key="umbral" aria-label="Milisegundos para pulsación larga"><span class="sub">ms</span></span></div>
-          ${R('tipoL', `<div class="step stack"><div class="lead">Esta pulsación va a funcionar como</div><div class="fields"><div class="seg" role="radiogroup" data-tip-key="tipo_larga">${seg([['K', 'Teclado'], ['M', 'Mouse']], 'long.tipo', b.long.tipo)}</div></div></div>`)}
+          ${R('tipoL', pulseTypeStep('long.tipo', [['K', 'Teclado'], ['M', 'Mouse']], b.long.tipo, 'tipo_larga'))}
           ${R('tipoSame', '<div class="same-type" data-tip-key="tipo_larga_igual">La pulsación larga usa el mismo tipo que la corta (teclado o mouse).</div>')}
           ${actionFields('long.')}
         </div>
@@ -232,6 +237,7 @@ function syncDetail(first = false) {
     changed = true;
   }
   const vis = /** @type {Record<string, boolean>} */ ({ always: true, K: b.tipo === 'K', M: b.tipo === 'M' });
+  vis.top = !dual; // en "corta y larga" cada tarjeta elige su propio tipo
   vis.single = b.tipo !== 'X' && !dual;
   vis.dual = b.tipo !== 'X' && dual;
   vis.LK = dual && lt === 'K';
